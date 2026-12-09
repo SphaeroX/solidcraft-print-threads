@@ -1,7 +1,7 @@
 ﻿"""Writes package/print-threads/plugin.json (UTF-8, no BOM)."""
 import json, pathlib
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 SIZES = [("M3", 0.5), ("M4", 0.7), ("M5", 0.8), ("M6", 1.0), ("M8", 1.25), ("M10", 1.5),
          ("M12", 1.75), ("M16", 2.0), ("M20", 2.5), ("M24", 3.0)]
@@ -144,20 +144,107 @@ calibration = {
     },
 }
 
+COMMON_TAIL = {
+    "chamfer": {"type": "boolean", "title": "Chamfer thread ends", "default": True,
+                "description": "Lead-in chamfer at the free thread ends: easier to start, compensates for elephant's foot.",
+                "x-solidcraft-section": "Advanced"},
+    "starts": {"type": "integer", "title": "Starts", "default": 1, "minimum": 1, "maximum": 8,
+               "description": "Multi-start thread: lead per turn = starts × pitch."},
+    "hand": {"type": "string", "title": "Hand", "default": "right",
+             "oneOf": [{"const": "right", "title": "Right-hand"}, {"const": "left", "title": "Left-hand"}]},
+    "x": {"type": "number", "title": "X", "unit": "mm", "default": 0},
+    "y": {"type": "number", "title": "Y", "unit": "mm", "default": 0},
+}
+
+def size_prop():
+    return {"type": "string", "title": "Standard size", "default": "M8", "x-solidcraft-section": "Thread",
+            "description": "Sets the nominal diameter; head and nut sizes follow ISO 4017/4032 unless you enter them.",
+            "oneOf": size_field(None)[1:]}
+
+bolt = {
+    "name": "bolt",
+    "effect": "edit",
+    "slots": [{"kind": "ribbon", "name": "Model", "label": "Create bolt"}],
+    "input_schema": {
+        "title": "Create bolt",
+        "type": "object",
+        "x-solidcraft-field-order": "declared",
+        "x-solidcraft-sections": "collapsible",
+        "properties": {
+            "size": size_prop(),
+            "diameter": DIAMETER,
+            "pitch": pitch_field(0),
+            "flank": FLANK,
+            "flank_angle": FLANK_ANGLE,
+            "clearance": {
+                "type": "number", "title": "Clearance per side", "unit": "mm", "default": 0,
+                "minimum": -0.3, "maximum": 1.0, "x-solidcraft-section": "Print fit",
+                "description": "Radial undersize of the bolt thread (major diameter − 2 × clearance). "
+                               "Usually 0 here and your calibrated value on the nut or hole – otherwise both add up.",
+            },
+            "length": {"type": "number", "title": "Shank length", "unit": "mm", "default": 20, "minimum": 1,
+                       "maximum": 1000, "x-solidcraft-section": "Shape", "description": "Length below the head."},
+            "thread_length": {"type": "number", "title": "Thread length", "unit": "mm", "default": 0, "minimum": 0,
+                              "description": "0 = threaded all the way to the head."},
+            "head": {"type": "string", "title": "Head", "default": "hex",
+                     "oneOf": [{"const": "hex", "title": "Hex head"},
+                               {"const": "knurled", "title": "Knurled thumb head"},
+                               {"const": "none", "title": "No head (threaded rod)"}]},
+            "head_width": {"type": "number", "title": "Head width", "unit": "mm", "default": 0, "minimum": 0,
+                           "description": "0 = automatic (ISO width across flats for hex heads)."},
+            "head_height": {"type": "number", "title": "Head height", "unit": "mm", "default": 0, "minimum": 0,
+                            "description": "0 = automatic (ISO head height for hex heads)."},
+            **COMMON_TAIL,
+        },
+    },
+}
+
+nut = {
+    "name": "nut",
+    "effect": "edit",
+    "slots": [{"kind": "ribbon", "name": "Model", "label": "Create nut"}],
+    "input_schema": {
+        "title": "Create nut",
+        "type": "object",
+        "x-solidcraft-field-order": "declared",
+        "x-solidcraft-sections": "collapsible",
+        "properties": {
+            "size": size_prop(),
+            "diameter": DIAMETER,
+            "pitch": pitch_field(0),
+            "flank": FLANK,
+            "flank_angle": FLANK_ANGLE,
+            "clearance": {
+                "type": "number", "title": "Clearance per side", "unit": "mm", "default": 0.2,
+                "minimum": -0.3, "maximum": 1.0, "x-solidcraft-section": "Print fit",
+                "description": "Radial clearance of the nut thread (major diameter + 2 × clearance). "
+                               "Enter the value you found with the calibration piece; keep the bolt at 0.",
+            },
+            "shape": {"type": "string", "title": "Shape", "default": "hex", "x-solidcraft-section": "Shape",
+                      "oneOf": [{"const": "hex", "title": "Hex nut"}, {"const": "knurled", "title": "Knurled thumb nut"}]},
+            "width": {"type": "number", "title": "Width", "unit": "mm", "default": 0, "minimum": 0,
+                      "description": "0 = automatic (ISO width across flats for hex nuts)."},
+            "height": {"type": "number", "title": "Height", "unit": "mm", "default": 0, "minimum": 0,
+                       "description": "0 = automatic (ISO nut height, at least two pitches)."},
+            **COMMON_TAIL,
+        },
+    },
+}
+
 manifest = {
     "id": "print-threads",
     "name": "Print Threads with Clearance",
     "version": VERSION,
-    "description": "FDM threads that fit: in existing holes and on shafts, 90° flanks without supports, "
-                   "adjustable clearance per side, blind holes to the bottom, chamfers – plus a calibration "
-                   "piece to find the right clearance for your printer and material.",
+    "description": "FDM threads that fit: thread existing holes and shafts or create bolts and nuts, with 90° flanks "
+                   "that print without supports, clearance per side, blind holes to the bottom, chamfers and a calibration piece.",
     "capabilities": ["commands@0.2"],
     "runtime": {
         "module": "print-threads.wasm",
         "commands": ["model.faces", "inspect.classify_points", "solid.cylinder", "solid.thread",
+                     "sketch.create", "sketch.polygon.circumscribed", "sketch.finish", "solid.extrude",
                      "plugin.preview", "view.fit"],
-        "entries": [thread, calibration],
-        "ribbon_groups": [{"label": "Print Threads", "entries": ["thread", "calibration"]}],
+        "entries": [thread, bolt, nut, calibration],
+        "ribbon_groups": [{"label": "Print Threads", "entries": ["thread", "bolt", "nut", "calibration"]}],
         "limits": {"fuel": 2000000000, "memory_mib": 32, "deadline_ms": 20000},
     },
 }

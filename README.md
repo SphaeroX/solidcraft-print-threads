@@ -4,7 +4,7 @@
 
 **FDM threads that fit.** SolidCraft's thread tool has no clearance setting: tolerance classes such as 6g only change the label, not the geometry. A bolt and a hole with the same nominal size therefore bind when 3D-printed, and 60° flanks overhang steeply.
 
-This plugin cuts **modeled V threads with adjustable clearance and 90° flanks** (45° overhangs, prints without supports) – into **existing holes** and onto existing shafts and pins.
+This plugin cuts **modeled V threads with adjustable clearance and 90° flanks** (45° overhangs, prints without supports) – into **existing holes** and onto existing shafts and pins – and generates **bolts and nuts** with your own settings.
 
 ## Print thread on face
 
@@ -30,6 +30,21 @@ This plugin cuts **modeled V threads with adjustable clearance and 90° flanks**
 | Thread length, starts, hand | whole face, 1, right | advanced |
 
 ![Existing blind hole Ø 10 and through hole Ø 8 with print threads](docs/threads-in-holes.png)
+
+## Create bolt / Create nut
+
+![Hex and knurled bolts and nuts](docs/bolts-and-nuts.png)
+
+Generates a printable bolt or nut with your own settings: size (M3 … M24 or any diameter), pitch, flank angle, clearance, length and shape.
+
+| Option | Bolt | Nut |
+|---|---|---|
+| Clearance per side | 0 mm (undersize of the bolt) | 0.2 mm (oversize of the nut) – enter your calibrated value here |
+| Shape | hex head (ISO 4017 sizes), knurled thumb head, or no head (threaded rod) | hex nut (ISO 4032 sizes) or knurled thumb nut |
+| Size | shank length, thread length (0 = to the head), head width/height (0 = ISO) | width, height (0 = ISO, at least two pitches) |
+| Thread | standard size or custom diameter, pitch (0 = automatic), flank angle, starts, hand | same |
+
+Bolt and nut fit each other when they use the same size, pitch and flank angle. Put the clearance on one of them only (usually the nut). Both are created standing on the build plate, ready to print without supports.
 
 ## Create calibration piece
 

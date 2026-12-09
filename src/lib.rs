@@ -31,6 +31,8 @@ impl Guest for Plugin {
         let out = match entry.as_str() {
             "thread" => thread_on_face(&p)?,
             "calibration" => calibration(&p)?,
+            "bolt" => bolt(&p)?,
+            "nut" => nut(&p)?,
             other => return Err(invalid("entry", &format!("unknown entry `{other}`"))),
         };
         Ok(out.to_string())
@@ -790,6 +792,261 @@ fn calibration(p: &Value) -> Result<Value, PluginError> {
         "note": "Nut n has n notches in its rim. Print upright with the material, nozzle and layer height of the real part. \
                  Take the nut with the smallest clearance that turns on easily by hand and enter its clearance \
                  in \"Print thread on face\" – on one of the two parts only (usually the internal thread), the other at 0.",
+        "hints": hints,
+    }))
+}
+
+// ---------------------------------------------------------------- entries: bolt and nut
+
+/// ISO 4017 / ISO 4032: d, width across flats s, head height k, nut height m
+const HEX: &[(f64, f64, f64, f64)] = &[
+    (3.0, 5.5, 2.0, 2.4), (4.0, 7.0, 2.8, 3.2), (5.0, 8.0, 3.5, 4.7), (6.0, 10.0, 4.0, 5.2),
+    (8.0, 13.0, 5.3, 6.8), (10.0, 16.0, 6.4, 8.4), (12.0, 18.0, 7.5, 10.8), (16.0, 24.0, 10.0, 14.8),
+    (20.0, 30.0, 12.5, 18.0), (24.0, 36.0, 15.0, 21.5),
+];
+
+/// (width across flats, head height, nut height) for a diameter: ISO where listed, else scaled.
+fn hex_dims(d: f64) -> (f64, f64, f64) {
+    HEX.iter()
+        .find(|t| (t.0 - d).abs() < 1e-9)
+        .map(|t| (t.1, t.2, t.3))
+        .unwrap_or(((1.6 * d).max(d + 3.0), (0.65 * d).max(2.0), (0.85 * d).max(2.4)))
+}
+
+/// The thread parameters every generator shares: size, diameter, pitch and flank angle.
+fn thread_basics(p: &Value, default_size: &str) -> Result<(String, f64, f64, f64), PluginError> {
+    let size = text(p, "size", default_size).to_string();
+    let d = match size.as_str() {
+        "custom" => num(p, "diameter", 10.0),
+        s => iso_size(s).ok_or_else(|| invalid("size", &format!("unknown size `{s}`")))?.0,
+    };
+    if d < 2.0 {
+        return Err(invalid("diameter", "Threads below Ø 2 mm cannot be printed usefully."));
+    }
+    let angle = flank_angle(p)?;
+    let pitch = pitch_for(p, &size, d, angle);
+    if pitch < 0.2 || pitch > d / 2.0 {
+        return Err(invalid("pitch", &format!("Pitch {} mm does not suit Ø {} mm (0.2 … d/2).", fmt(pitch), fmt(d))));
+    }
+    Ok((size, d, pitch, angle))
+}
+
+fn hand_of(p: &Value) -> Result<String, PluginError> {
+    match text(p, "hand", "right") {
+        h @ ("right" | "left") => Ok(h.to_string()),
+        _ => Err(invalid("hand", "Hand must be right or left.")),
+    }
+}
+
+fn clearance_of(p: &Value, default: f64) -> Result<f64, PluginError> {
+    let c = num(p, "clearance", default);
+    if !(-0.3..=1.0).contains(&c) {
+        return Err(invalid("clearance", "Choose a clearance per side between −0.3 and 1.0 mm."));
+    }
+    Ok(c)
+}
+
+fn is_preview() -> bool {
+    run("plugin.preview", json!({}))
+        .ok()
+        .and_then(|v| v.get("preview").and_then(Value::as_bool))
+        .unwrap_or(false)
+}
+
+/// A regular hexagon (width across flats `s`) standing on z = `z0`, `h` high, as a new body.
+fn hex_prism(name: &str, body: &str, cx: f64, cy: f64, z0: f64, s: f64, h: f64) -> Result<String, PluginError> {
+    run("sketch.create", json!({
+        "name": format!("{name} sketch"),
+        "plane": { "origin": [cx, cy, z0], "x_dir": [1.0, 0.0, 0.0], "y_dir": [0.0, 1.0, 0.0] },
+    }))?;
+    let drawn = run("sketch.polygon.circumscribed", json!({ "center": [0.0, 0.0], "diameter": s, "sides": 6 }));
+    run("sketch.finish", json!({}))?;
+    drawn?;
+    let made = run("solid.extrude", json!({
+        "name": name, "body_name": body, "operation": "new", "distance": h,
+    }))?;
+    Ok(created_body(&made, body))
+}
+
+/// Round knurled disc: a cylinder with `n` full-height grip notches, as a new body.
+fn knurled_disc(name: &str, body: &str, cx: f64, cy: f64, dia: f64, h: f64, n: usize) -> Result<String, PluginError> {
+    let made = run("solid.cylinder", json!({
+        "name": name, "body_name": body, "operation": "new_body",
+        "diameter": dia, "height": h, "base": [cx, cy, 0.0],
+    }))?;
+    let b = created_body(&made, body);
+    let notch = (0.12 * dia).clamp(1.6, 3.0);
+    edge_notches(&b, &format!("{name} grip"), cx, cy, dia / 2.0, h, n, 0.0, 360.0 / n as f64, notch)?;
+    Ok(b)
+}
+
+fn bolt(p: &Value) -> Result<Value, PluginError> {
+    let (_, d, pitch, angle) = thread_basics(p, "M8")?;
+    let clearance = clearance_of(p, 0.0)?;
+    let hand = hand_of(p)?;
+    let length = num(p, "length", 20.0);
+    if !(pitch..=1000.0).contains(&length) {
+        return Err(invalid("length", "The shank must be at least one pitch long."));
+    }
+    let mut thread_len = num(p, "thread_length", 0.0);
+    if thread_len <= 0.0 || thread_len >= length {
+        thread_len = 0.0;
+    } else if thread_len < pitch {
+        return Err(invalid("thread_length", "The thread length must be at least one pitch."));
+    }
+    let head = text(p, "head", "hex");
+    let (s_iso, k_iso, _) = hex_dims(d);
+    let width = match num(p, "head_width", 0.0) {
+        w if w > 0.0 => w,
+        _ if head == "knurled" => (1.8 * d).max(d + 6.0),
+        _ => s_iso,
+    };
+    let head_h = match num(p, "head_height", 0.0) {
+        h if h > 0.0 => h,
+        _ if head == "knurled" => (0.6 * d).max(4.0),
+        _ => k_iso,
+    };
+    if head != "none" && width < d + 1.0 {
+        return Err(invalid("head_width", "The head must be at least 1 mm wider than the thread."));
+    }
+    let x0 = num(p, "x", 0.0);
+    let y0 = num(p, "y", 0.0);
+    let starts = p.get("starts").and_then(Value::as_f64).unwrap_or(1.0).round().clamp(1.0, 8.0) as i64;
+
+    let mut hints = Vec::new();
+    let overlap = check_overlap(pitch, angle, clearance, 0.0, "clearance", &mut hints)?;
+    general_hints(&mut hints, pitch, angle, d);
+
+    let tag = format!("M{}x{}", fmt(d), fmt(pitch));
+    let kind = match head { "hex" => "Hex bolt", "knurled" => "Knurled bolt", _ => "Threaded rod" };
+    let wanted = format!("{kind} {tag}x{}", fmt(length));
+    control::progress(0.1, "Head");
+    let (body, z_shank) = match head {
+        "hex" => (hex_prism(&format!("{wanted} head"), &wanted, x0, y0, 0.0, width, head_h)?, head_h),
+        "knurled" => (knurled_disc(&format!("{wanted} head"), &wanted, x0, y0, width, head_h, 6)?, head_h),
+        "none" => {
+            let made = run("solid.cylinder", json!({
+                "name": format!("{wanted} shank"), "body_name": wanted, "operation": "new_body",
+                "diameter": d, "height": length, "base": [x0, y0, 0.0],
+            }))?;
+            (created_body(&made, &wanted), 0.0)
+        }
+        other => return Err(invalid("head", &format!("unknown head `{other}`"))),
+    };
+    if head != "none" {
+        run("solid.cylinder", json!({
+            "name": format!("{wanted} shank"), "operation": "join", "targets": [body],
+            "diameter": d, "height": length, "base": [x0, y0, z_shank],
+        }))?;
+    }
+    let tip = z_shank + length;
+    let desig = designation(d - 2.0 * clearance, pitch, angle);
+    if !is_preview() {
+        control::progress(0.4, "Cutting thread");
+        let r = d / 2.0;
+        let t_len = if thread_len > 0.0 { thread_len } else { length };
+        make_thread(&ThreadSpec {
+            body: body.clone(),
+            point: [x0 + r, y0, tip - 0.5 * t_len.min(length)],
+            from: [x0 + r, y0, tip],
+            from_alt: if head == "none" { Some([x0 + r, y0, 0.0]) } else { None },
+            designation: desig.clone(),
+            chamfer: flag(p, "chamfer", true),
+            to_bottom: false,
+            length: thread_len,
+            hand,
+            starts,
+            name: format!("Bolt thread {}", desig.trim_start_matches("Custom ")),
+        }, &mut hints)?;
+        let _ = run("view.fit", json!({}));
+    }
+    Ok(json!({
+        "summary": format!(
+            "Bolt {tag}, {} mm long, {}, {}°, clearance {} mm/side → {} (engagement {} % against a nominal nut)",
+            fmt(length),
+            match head { "hex" => "hex head", "knurled" => "knurled head", _ => "no head" },
+            fmt(angle), fmt(clearance), desig, overlap
+        ),
+        "body": body,
+        "designation": desig,
+        "pitch": pitch,
+        "flank_angle": angle,
+        "clearance_per_side": clearance,
+        "hints": hints,
+    }))
+}
+
+fn nut(p: &Value) -> Result<Value, PluginError> {
+    let (_, d, pitch, angle) = thread_basics(p, "M8")?;
+    let clearance = clearance_of(p, 0.2)?;
+    let hand = hand_of(p)?;
+    let shape = text(p, "shape", "hex");
+    let (s_iso, _, m_iso) = hex_dims(d);
+    let width = match num(p, "width", 0.0) {
+        w if w > 0.0 => w,
+        _ if shape == "knurled" => (1.8 * d).max(d + 6.0),
+        _ => s_iso,
+    };
+    let height = match num(p, "height", 0.0) {
+        h if h > 0.0 => h,
+        _ => m_iso.max(2.0 * pitch),
+    };
+    if width < d + 2.0 {
+        return Err(invalid("width", "The nut must be at least 2 mm wider than the thread."));
+    }
+    if height < pitch {
+        return Err(invalid("height", "The nut must be at least one pitch high."));
+    }
+    let x0 = num(p, "x", 0.0);
+    let y0 = num(p, "y", 0.0);
+    let starts = p.get("starts").and_then(Value::as_f64).unwrap_or(1.0).round().clamp(1.0, 8.0) as i64;
+
+    let mut hints = Vec::new();
+    let overlap = check_overlap(pitch, angle, clearance, 0.0, "clearance", &mut hints)?;
+    general_hints(&mut hints, pitch, angle, d);
+
+    let tag = format!("M{}x{}", fmt(d), fmt(pitch));
+    let kind = if shape == "knurled" { "Knurled nut" } else { "Hex nut" };
+    let wanted = format!("{kind} {tag} (clearance {} mm)", fmt(clearance));
+    control::progress(0.1, "Nut body");
+    let body = match shape {
+        "hex" => hex_prism(&wanted, &wanted, x0, y0, 0.0, width, height)?,
+        "knurled" => knurled_disc(&wanted, &wanted, x0, y0, width, height, 8)?,
+        other => return Err(invalid("shape", &format!("unknown shape `{other}`"))),
+    };
+    run("solid.cylinder", json!({
+        "name": format!("{wanted} bore"), "operation": "cut", "targets": [body],
+        "diameter": d, "height": height + 2.0, "base": [x0, y0, -1.0],
+    }))?;
+    let desig = designation(d + 2.0 * clearance, pitch, angle);
+    if !is_preview() {
+        control::progress(0.4, "Cutting thread");
+        let r = d / 2.0;
+        make_thread(&ThreadSpec {
+            body: body.clone(),
+            point: [x0 + r, y0, 0.5 * height],
+            from: [x0 + r, y0, height],
+            from_alt: Some([x0 + r, y0, 0.0]),
+            designation: desig.clone(),
+            chamfer: flag(p, "chamfer", true),
+            to_bottom: false,
+            length: 0.0,
+            hand,
+            starts,
+            name: format!("Nut thread {}", desig.trim_start_matches("Custom ")),
+        }, &mut hints)?;
+        let _ = run("view.fit", json!({}));
+    }
+    Ok(json!({
+        "summary": format!(
+            "Nut {tag}, {} {} mm, {} mm high, {}°, clearance {} mm/side → {} (engagement {} % against a nominal bolt)",
+            shape, fmt(width), fmt(height), fmt(angle), fmt(clearance), desig, overlap
+        ),
+        "body": body,
+        "designation": desig,
+        "pitch": pitch,
+        "flank_angle": angle,
+        "clearance_per_side": clearance,
         "hints": hints,
     }))
 }
