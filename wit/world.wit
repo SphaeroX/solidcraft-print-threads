@@ -1,0 +1,52 @@
+package craft:plugin@0.2.0;
+
+interface types {
+  type json = string;
+
+  record command-failure {
+    command: string,
+    reason: string,
+  }
+
+  record field-failure {
+    field: string,
+    reason: string,
+  }
+
+  variant plugin-error {
+    permission-denied(string),
+    command-failed(command-failure),
+    limit-exceeded(string),
+    invalid-manifest(field-failure),
+    invalid-input(field-failure),
+    trap(string),
+    cancelled,
+    unsupported(string),
+  }
+}
+
+interface commands {
+  use types.{json, plugin-error};
+
+  run: func(command: string, args: json) -> result<json, plugin-error>;
+}
+
+interface control {
+  progress: func(fraction: f32, message: string);
+
+  cancelled: func() -> bool;
+}
+
+interface entry {
+  use types.{json, plugin-error};
+
+  execute: func(entry: string, params: json) -> result<json, plugin-error>;
+}
+
+world plugin {
+  import types;
+  import commands;
+  import control;
+
+  export entry;
+}

@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "id": "print-threads",
+  "name": "Print Threads with Clearance",
+  "kind": "plugin",
+  "version": "1.0.0",
+  "licence": "MIT",
+  "min_app_version": "0.58.0",
+  "summary": "FDM threads that fit: thread existing holes and shafts, 90° flanks without supports, clearance per side, blind holes, chamfers, calibration piece.",
+  "description": "README.md",
+  "category": "generators",
+  "tags": ["threads", "fdm", "3d-printing", "clearance", "tolerance", "calibration", "bolt", "nut"],
+  "permissions": [],
+  "files": [
+    { "asset": "print-threads-1.0.0.zip", "role": "package" },
+    { "path": "docs/cover.png", "role": "image" },
+    { "path": "docs/threads-in-holes.png", "role": "image" }
+  ]
+}
